@@ -1,0 +1,124 @@
+import json
+import hashlib
+import math
+import time
+
+LOG_CONTENT = """
+{ "timestamp": "2024-07-29T06:25:06+03:00", "remote_addr": "80.211.38.60", "status": "200" }
+{ "timestamp": "2024-07-29T06:25:06+03:00", "remote_addr": "80.211.38.60", "status": "200" }
+{ "timestamp": "2024-07-29T06:25:13+03:00", "remote_addr": "80.211.38.60", "status": "200" }
+{ "timestamp": "2024-07-29T06:25:32+03:00", "remote_addr": "80.211.111.215", "status": "302" }
+{ "timestamp": "2024-07-29T06:25:33+03:00", "remote_addr": "80.211.38.60", "status": "200" }
+{ "timestamp": "2024-07-29T06:25:43+03:00", "remote_addr": "80.211.38.60", "status": "200" }
+{ "timestamp": "2024-07-29T06:26:02+03:00", "remote_addr": "80.211.111.215", "status": "302" }
+{ "timestamp": "2024-07-29T06:26:06+03:00", "remote_addr": "80.211.38.60", "status": "200" }
+{ "timestamp": "2024-07-29T11:51:32+03:00", "remote_addr": "65.109.112.42", "status": "200" } 
+{ "timestamp": "2024-07-29T11:52:27+03:00", "remote_addr": "217.61.58.250", "status": "200" }
+{ "timestamp": "2024-07-29T11:52:28+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:52:30+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:53:08+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:53:12+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:53:13+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:53:15+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:53:17+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:53:19+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:53:25+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:53:27+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:53:30+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+{ "timestamp": "2024-07-29T11:53:32+03:00", "remote_addr": "65.109.112.42", "status": "200" }
+"""
+
+def read_ips_from_log(log_data: str) -> list:
+    ips = []
+    for line in log_data.strip().split('\n'):
+        if line.strip():
+            try:
+                data = json.loads(line.strip())
+                ip = data.get("remote_addr")
+                if ip:
+                    ips.append(ip)
+            except json.JSONDecodeError:
+                continue
+    return ips
+
+def count_unique_exact(data: list) -> int:
+    unique_set = set(data)
+    return len(unique_set)
+
+def count_leading_zeros(binary_string: str) -> int:
+    return len(binary_string) - len(binary_string.lstrip('0'))
+
+class HyperLogLog:
+    def __init__(self, p: int = 4):
+        self.p = p
+        self.m = 2 ** p
+        self.registers = [0] * self.m
+        self.alpha_m = self._get_alpha_m(self.m)
+    
+    def _get_alpha_m(self, m: int) -> float:
+        if m == 16: return 0.673
+        if m == 32: return 0.697
+        if m == 64: return 0.709
+        return 0.7213 / (1 + 1.079 / m)
+
+    def add(self, item: str):
+        item_bytes = str(item).encode('utf-8')
+        
+        hashed_hex = hashlib.sha1(item_bytes).hexdigest()
+        hashed_int = int(hashed_hex, 16)
+        
+        index = (hashed_int >> (160 - self.p)) & (self.m - 1)
+        
+        working_bits_len = 160 - self.p
+        working_bits_mask = (1 << working_bits_len) - 1
+        working_bits = hashed_int & working_bits_mask
+        
+        working_bits_bin = bin(working_bits)[2:].zfill(working_bits_len)
+        rho = count_leading_zeros(working_bits_bin) + 1
+        
+        self.registers[index] = max(self.registers[index], rho)
+
+    def estimate(self) -> int:
+        sum_of_inverses = sum(math.pow(2.0, -r) for r in self.registers)
+        harmonic_mean = 1.0 / sum_of_inverses
+        
+        estimate = self.alpha_m * float(self.m * self.m) * harmonic_mean
+        
+        return int(round(estimate))
+
+# --------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    ips = read_ips_from_log(LOG_CONTENT)
+    
+    print(f"Загальна кількість записів у файлі: {len(ips)}")
+    
+    print("\n=== Метод 1: Точний підрахунок (Set) ===")
+    start_time_exact = time.time()
+    exact_count = count_unique_exact(ips)
+    end_time_exact = time.time()
+    time_exact = end_time_exact - start_time_exact
+    
+    print(f"Точна кількість унікальних IP-адрес: {exact_count}")
+    print(f"Час виконання (Точний підрахунок): {time_exact:.6f} сек.")
+    
+    print("\n=== Метод 2: Наближений підрахунок (HyperLogLog) ===")
+    
+    HLL_PRECISION = 4
+    hll = HyperLogLog(p=HLL_PRECISION)
+    
+    start_time_hll = time.time()
+    for ip in ips:
+        hll.add(ip)
+    
+    approx_count = hll.estimate()
+    end_time_hll = time.time()
+    time_hll = end_time_hll - start_time_hll
+    
+    print(f"Наближена кількість унікальних IP-адрес (M={hll.m}): {approx_count}")
+    print(f"Час виконання (HyperLogLog): {time_hll:.6f} сек.")
+
+    print("\n=== Порівняння результатів ===")
+    print(f"Точний підрахунок: {exact_count}")
+    print(f"Наближений підрахунок: {approx_count}")
+    print(f"Різниця: {abs(exact_count - approx_count)}")
